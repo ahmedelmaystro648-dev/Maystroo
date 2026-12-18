@@ -5,10 +5,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/setup-java@v4
-        with: { distribution: temurin, java-version: '17' }
+        with:
+          distribution: temurin
+          java-version: '17'
       - uses: gradle/actions/setup-gradle@v4
-        with: { gradle-version: '8.7' }
-      - name: Create project
+        with:
+          gradle-version: '8.7'
+      - name: Write project
         run: |
           mkdir -p app/src/main/java/com/maystro/app
           cat > settings.gradle <<'EOF'
@@ -21,18 +24,20 @@ jobs:
           android {
             namespace 'com.maystro.app'
             compileSdk 34
-            defaultConfig { applicationId 'com.maystro.app'; minSdk 24; targetSdk 34; versionCode 1; versionName '1.0' }
+            defaultConfig { applicationId 'com.maystro.app'; minSdk 26; targetSdk 34; versionCode 2; versionName '2.0' }
           }
+          tasks.withType(JavaCompile) { options.encoding = 'UTF-8' }
           EOF
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.INTERNET"/>
             <uses-permission android:name="com.android.alarm.permission.SET_ALARM"/>
             <queries><intent>
               <action android:name="android.intent.action.MAIN"/>
               <category android:name="android.intent.category.LAUNCHER"/>
             </intent></queries>
-            <application android:label="Maystro" android:supportsRtl="true">
-              <activity android:name=".MainActivity" android:exported="true">
+            <application android:label="Maystro" android:allowBackup="false" android:supportsRtl="true" android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+              <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="adjustResize">
                 <intent-filter>
                   <action android:name="android.intent.action.MAIN"/>
                   <category android:name="android.intent.category.LAUNCHER"/>
@@ -43,69 +48,334 @@ jobs:
           EOF
           cat > app/src/main/java/com/maystro/app/MainActivity.java <<'EOF'
           package com.maystro.app;
+
           import android.app.Activity;
           import android.content.Intent;
+          import android.content.SharedPreferences;
           import android.content.pm.ResolveInfo;
+          import android.graphics.Typeface;
+          import android.graphics.drawable.GradientDrawable;
           import android.net.Uri;
           import android.os.Bundle;
           import android.provider.AlarmClock;
-          import android.widget.*;
-          import java.util.regex.*;
+          import android.text.InputType;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.widget.EditText;
+          import android.widget.LinearLayout;
+          import android.widget.ScrollView;
+          import android.widget.TextView;
+          import java.io.BufferedReader;
+          import java.io.InputStream;
+          import java.io.InputStreamReader;
+          import java.io.OutputStream;
+          import java.net.HttpURLConnection;
+          import java.net.URL;
+          import java.nio.charset.StandardCharsets;
+          import java.util.regex.Matcher;
+          import java.util.regex.Pattern;
+          import org.json.JSONArray;
+          import org.json.JSONException;
+          import org.json.JSONObject;
 
           public class MainActivity extends Activity {
-            TextView out;
-            public void onCreate(Bundle b) {
+            static final int BG = 0xFF0C2022, CARD = 0xFF1B3A3E, GOLD = 0xFFE6B450, INK = 0xFFE8F2EA, MUTE = 0xFF98B5B1, DARK = 0xFF1D1503;
+            SharedPreferences sp;
+            LinearLayout chat, chatBox;
+            ScrollView scroll, settings;
+            EditText input, keyF, modelF, aboutF;
+            TextView toggle;
+            JSONArray hist = new JSONArray();
+            boolean busy = false;
+
+            int dp(int v) { return (int) (v * getResources().getDisplayMetrics().density); }
+
+            GradientDrawable shape(int color, int r) {
+              GradientDrawable g = new GradientDrawable();
+              g.setColor(color);
+              g.setCornerRadius(dp(r));
+              return g;
+            }
+
+            TextView button(String text, View.OnClickListener l) {
+              TextView b = new TextView(this);
+              b.setText(text);
+              b.setTextColor(DARK);
+              b.setTypeface(Typeface.DEFAULT_BOLD);
+              b.setTextSize(15);
+              b.setGravity(Gravity.CENTER);
+              b.setPadding(dp(16), dp(10), dp(16), dp(10));
+              b.setBackground(shape(GOLD, 14));
+              b.setOnClickListener(l);
+              return b;
+            }
+
+            EditText field(String hint) {
+              EditText e = new EditText(this);
+              e.setHint(hint);
+              e.setHintTextColor(MUTE);
+              e.setTextColor(INK);
+              e.setTextSize(16);
+              e.setBackground(shape(CARD, 14));
+              e.setPadding(dp(14), dp(10), dp(14), dp(10));
+              return e;
+            }
+
+            TextView label(String s) {
+              TextView t = new TextView(this);
+              t.setText(s);
+              t.setTextColor(MUTE);
+              t.setTextSize(14);
+              t.setPadding(0, dp(14), 0, dp(6));
+              return t;
+            }
+
+            TextView addBubble(String text, boolean user) {
+              TextView t = new TextView(this);
+              t.setText(text);
+              t.setTextSize(16);
+              t.setTextIsSelectable(true);
+              t.setLineSpacing(0, 1.2f);
+              t.setPadding(dp(14), dp(10), dp(14), dp(10));
+              t.setMaxWidth((int) (getResources().getDisplayMetrics().widthPixels * 0.85));
+              t.setTextColor(user ? DARK : INK);
+              t.setBackground(shape(user ? GOLD : CARD, 18));
+              LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+              lp.gravity = user ? Gravity.END : Gravity.START;
+              lp.setMargins(0, dp(5), 0, dp(5));
+              chat.addView(t, lp);
+              scroll.post(() -> scroll.fullScroll(View.FOCUS_DOWN));
+              return t;
+            }
+
+            void showChat(boolean show) {
+              chatBox.setVisibility(show ? View.VISIBLE : View.GONE);
+              settings.setVisibility(show ? View.GONE : View.VISIBLE);
+              toggle.setText(show ? "الإعدادات" : "الدردشة");
+            }
+
+            @Override protected void onCreate(Bundle b) {
               super.onCreate(b);
+              sp = getSharedPreferences("maystro", MODE_PRIVATE);
+              getWindow().setStatusBarColor(BG);
+              getWindow().setNavigationBarColor(BG);
+
               LinearLayout root = new LinearLayout(this);
               root.setOrientation(LinearLayout.VERTICAL);
-              root.setPadding(48, 96, 48, 48);
-              out = new TextView(this);
-              out.setTextSize(18);
-              out.setText("أنا Maystro. جرّب:\nافتح واتساب\nمنبه 7:30\nاتصل 0100...");
-              EditText in = new EditText(this);
-              in.setHint("اكتب أمر");
-              Button go = new Button(this);
-              go.setText("نفّذ");
-              go.setOnClickListener(v -> {
-                try { run(in.getText().toString().trim()); }
-                catch (Exception e) { out.setText("ما قدرتش أنفذ الأمر ده"); }
-              });
-              root.addView(out); root.addView(in); root.addView(go);
+              root.setBackgroundColor(BG);
+              root.setLayoutDirection(View.LAYOUT_DIRECTION_RTL);
+              root.setPadding(dp(16), dp(12), dp(16), dp(12));
+
+              LinearLayout head = new LinearLayout(this);
+              head.setGravity(Gravity.CENTER_VERTICAL);
+              TextView title = new TextView(this);
+              title.setText("Maystro");
+              title.setTextColor(GOLD);
+              title.setTextSize(26);
+              title.setTypeface(Typeface.DEFAULT_BOLD);
+              head.addView(title, new LinearLayout.LayoutParams(0, -2, 1));
+              toggle = button("الإعدادات", v -> showChat(settings.getVisibility() == View.VISIBLE));
+              head.addView(toggle);
+              root.addView(head);
+
+              chatBox = new LinearLayout(this);
+              chatBox.setOrientation(LinearLayout.VERTICAL);
+              scroll = new ScrollView(this);
+              chat = new LinearLayout(this);
+              chat.setOrientation(LinearLayout.VERTICAL);
+              chat.setPadding(0, dp(10), 0, dp(10));
+              scroll.addView(chat);
+              chatBox.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+
+              LinearLayout row = new LinearLayout(this);
+              row.setGravity(Gravity.CENTER_VERTICAL);
+              input = field("اكتب لـ Maystro…");
+              input.setMaxLines(4);
+              row.addView(input, new LinearLayout.LayoutParams(0, -2, 1));
+              TextView send = button("إرسال", v -> send());
+              LinearLayout.LayoutParams sl = new LinearLayout.LayoutParams(-2, -2);
+              sl.setMarginStart(dp(8));
+              row.addView(send, sl);
+              chatBox.addView(row);
+              root.addView(chatBox, new LinearLayout.LayoutParams(-1, 0, 1));
+
+              settings = new ScrollView(this);
+              settings.setVisibility(View.GONE);
+              LinearLayout form = new LinearLayout(this);
+              form.setOrientation(LinearLayout.VERTICAL);
+              form.addView(label("مفتاح Gemini API (بيتخزن على موبايلك بس)"));
+              keyF = field("الصق المفتاح هنا");
+              keyF.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+              keyF.setText(sp.getString("key", ""));
+              form.addView(keyF);
+              form.addView(label("اسم النموذج"));
+              modelF = field("gemini-flash-latest");
+              modelF.setText(sp.getString("model", "gemini-flash-latest"));
+              form.addView(modelF);
+              form.addView(label("عنّي: اكتب اللي عاوز Maystro يعرفه عنك"));
+              aboutF = field("اسمي، دراستي، شغلي، مواعيدي، أهدافي…");
+              aboutF.setMinLines(6);
+              aboutF.setGravity(Gravity.TOP | Gravity.START);
+              aboutF.setText(sp.getString("about", ""));
+              form.addView(aboutF);
+              LinearLayout.LayoutParams bl = new LinearLayout.LayoutParams(-1, -2);
+              bl.topMargin = dp(16);
+              form.addView(button("حفظ", v -> {
+                String about = aboutF.getText().toString().trim();
+                if (about.length() > 6000) about = about.substring(0, 6000);
+                sp.edit().putString("key", keyF.getText().toString().trim())
+                    .putString("model", modelF.getText().toString().trim())
+                    .putString("about", about).apply();
+                showChat(true);
+                addBubble("اتحفظ ✅", false);
+              }), bl);
+              settings.addView(form);
+              root.addView(settings, new LinearLayout.LayoutParams(-1, 0, 1));
               setContentView(root);
+
+              try { hist = new JSONArray(sp.getString("hist", "[]")); } catch (JSONException e) { hist = new JSONArray(); }
+              if (hist.length() == 0) {
+                addBubble("أهلًا، أنا Maystro 👋\nاكتبلي أي حاجة، أو جرّب:\nافتح يوتيوب\nمنبه 7:30\nاتصل 0100…\nافتكر إني …", false);
+                if (sp.getString("key", "").isEmpty()) addBubble("عشان أرد عليك بذكاء، حط مفتاح Gemini في الإعدادات.", false);
+              }
+              for (int i = 0; i < hist.length(); i++) {
+                JSONObject h = hist.optJSONObject(i);
+                if (h != null) addBubble(h.optString("text"), "user".equals(h.optString("role")));
+              }
             }
 
-            static String digits(String s) {
-              StringBuilder r = new StringBuilder();
-              for (char c : s.toCharArray())
-                r.append(Character.isDigit(c) ? (char) ('0' + Character.digit(c, 10)) : c);
-              return r.toString();
+            void send() {
+              String t = input.getText().toString().trim();
+              if (t.isEmpty() || busy) return;
+              input.setText("");
+              addBubble(t, true);
+              if (local(t)) return;
+              String key = sp.getString("key", "");
+              if (key.isEmpty()) { addBubble("حط مفتاح Gemini في الإعدادات الأول.", false); return; }
+              try { hist.put(new JSONObject().put("role", "user").put("text", t)); } catch (JSONException e) { return; }
+              while (hist.length() > 20) hist.remove(0);
+              while (hist.length() > 0 && !"user".equals(hist.optJSONObject(0).optString("role"))) hist.remove(0);
+              busy = true;
+              TextView wait = addBubble("بيفكر…", false);
+              final String[] res = new String[2];
+              new Thread(() -> {
+                try { res[0] = ask(key); }
+                catch (Exception e) { res[1] = e.getMessage() == null ? "ما قدرتش أوصل للإنترنت." : e.getMessage(); }
+                runOnUiThread(() -> {
+                  chat.removeView(wait);
+                  if (res[0] != null) {
+                    try { hist.put(new JSONObject().put("role", "model").put("text", res[0])); } catch (JSONException e) { }
+                    sp.edit().putString("hist", hist.toString()).apply();
+                    addBubble(res[0], false);
+                  } else {
+                    hist.remove(hist.length() - 1);
+                    addBubble(res[1], false);
+                  }
+                  busy = false;
+                });
+              }).start();
             }
 
-            void run(String cmd) {
-              String c = digits(cmd);
-              if (c.startsWith("افتح ")) open(c.substring(5).trim());
-              else if (c.startsWith("منبه")) {
-                Matcher m = Pattern.compile("(\\d{1,2})(?::(\\d{2}))?").matcher(c);
-                if (!m.find()) { out.setText("اكتب الساعة، مثلاً: منبه 19:30"); return; }
-                startActivity(new Intent(AlarmClock.ACTION_SET_ALARM)
-                  .putExtra(AlarmClock.EXTRA_HOUR, Integer.parseInt(m.group(1)))
-                  .putExtra(AlarmClock.EXTRA_MINUTES, m.group(2) == null ? 0 : Integer.parseInt(m.group(2))));
-              } else if (c.startsWith("اتصل ")) {
-                startActivity(new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(c.substring(5).trim()))));
-              } else out.setText("الأمر ده لسه مش متعلمه");
+            String ask(String key) throws Exception {
+              String sys = "إنت Maystro، مساعد شخصي على موبايل أندرويد. رد بالعامية المصرية باختصار ومن غير تنسيق markdown (من غير نجوم أو عناوين). بتساعد في المذاكرة وشغل المتجر وتنظيم اليوم والدردشة. المستخدم يقدر يكتب: افتح [تطبيق] أو منبه 7:30 أو اتصل [رقم] لتنفيذ أوامر على موبايله. النهارده: "
+                  + new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(new java.util.Date())
+                  + ". معلومات المستخدم عن نفسه: " + sp.getString("about", "");
+              JSONObject body = new JSONObject();
+              body.put("system_instruction", new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("text", sys))));
+              JSONArray contents = new JSONArray();
+              for (int i = 0; i < hist.length(); i++) {
+                JSONObject h = hist.getJSONObject(i);
+                contents.put(new JSONObject().put("role", h.getString("role"))
+                    .put("parts", new JSONArray().put(new JSONObject().put("text", h.getString("text")))));
+              }
+              body.put("contents", contents);
+              String model = sp.getString("model", "gemini-flash-latest").replaceAll("[^A-Za-z0-9._-]", "");
+              if (model.isEmpty()) model = "gemini-flash-latest";
+              URL u = new URL("https://generativelanguage.googleapis.com/v1beta/models/" + model + ":generateContent");
+              HttpURLConnection c = (HttpURLConnection) u.openConnection();
+              c.setRequestMethod("POST");
+              c.setConnectTimeout(15000);
+              c.setReadTimeout(60000);
+              c.setRequestProperty("Content-Type", "application/json");
+              c.setRequestProperty("x-goog-api-key", key);
+              c.setDoOutput(true);
+              try (OutputStream o = c.getOutputStream()) { o.write(body.toString().getBytes(StandardCharsets.UTF_8)); }
+              int code = c.getResponseCode();
+              InputStream is = code < 400 ? c.getInputStream() : c.getErrorStream();
+              StringBuilder sb = new StringBuilder();
+              if (is != null) {
+                try (BufferedReader r = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
+                  String line;
+                  while ((line = r.readLine()) != null) sb.append(line).append('\n');
+                }
+              }
+              String res = sb.toString();
+              if (code >= 400) {
+                String msg;
+                try { msg = new JSONObject(res).getJSONObject("error").getString("message"); }
+                catch (Exception e) { msg = res.length() > 200 ? res.substring(0, 200) : res; }
+                throw new Exception("خطأ " + code + ": " + msg);
+              }
+              JSONArray parts = new JSONObject(res).getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts");
+              StringBuilder out = new StringBuilder();
+              for (int i = 0; i < parts.length(); i++) out.append(parts.getJSONObject(i).optString("text"));
+              String answer = out.toString().trim();
+              if (answer.isEmpty()) throw new Exception("الرد رجع فاضي، جرّب تاني.");
+              return answer;
+            }
+
+            boolean local(String raw) {
+              StringBuilder s = new StringBuilder();
+              for (char c : raw.toCharArray()) s.append(Character.isDigit(c) ? String.valueOf(Character.digit(c, 10)) : String.valueOf(c));
+              String t = s.toString();
+              try {
+                if (t.startsWith("افتح ")) { open(t.substring(5).trim()); return true; }
+                if (t.startsWith("منبه ")) { alarm(t); return true; }
+                if (t.startsWith("اتصل ")) {
+                  startActivity(new Intent(Intent.ACTION_DIAL, Uri.parse("tel:" + Uri.encode(t.substring(5).trim()))));
+                  return true;
+                }
+                if (t.startsWith("افتكر ")) {
+                  String a = (sp.getString("about", "") + "\n" + raw.substring(6).trim()).trim();
+                  if (a.length() > 6000) { addBubble("خانة عنّي اتملت، امسح منها شوية من الإعدادات.", false); return true; }
+                  sp.edit().putString("about", a).apply();
+                  aboutF.setText(a);
+                  addBubble("تمام، هفتكر ده 👍", false);
+                  return true;
+                }
+              } catch (Exception e) {
+                addBubble("ما قدرتش أنفذ الأمر.", false);
+                return true;
+              }
+              return false;
+            }
+
+            void alarm(String t) {
+              Matcher m = Pattern.compile("(\\d{1,2})(?::(\\d{2}))?").matcher(t);
+              if (!m.find()) { addBubble("اكتب الساعة، مثلًا: منبه 7:30", false); return; }
+              int h = Integer.parseInt(m.group(1));
+              int min = m.group(2) == null ? 0 : Integer.parseInt(m.group(2));
+              if (h > 23 || min > 59) { addBubble("الوقت مش صحيح.", false); return; }
+              startActivity(new Intent(AlarmClock.ACTION_SET_ALARM)
+                  .putExtra(AlarmClock.EXTRA_HOUR, h)
+                  .putExtra(AlarmClock.EXTRA_MINUTES, min));
+              addBubble("راجع المنبه واحفظه.", false);
             }
 
             void open(String name) {
-              String q = name.replace("واتساب", "whatsapp").replace("يوتيوب", "youtube")
-                .replace("فيسبوك", "facebook").replace("كروم", "chrome").toLowerCase();
+              String n = name.replace("واتساب", "whatsapp").replace("يوتيوب", "youtube")
+                  .replace("فيسبوك", "facebook").replace("كروم", "chrome").toLowerCase();
+              if (n.isEmpty()) return;
               Intent main = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
               for (ResolveInfo r : getPackageManager().queryIntentActivities(main, 0)) {
-                if (r.loadLabel(getPackageManager()).toString().toLowerCase().contains(q)) {
+                String label = r.loadLabel(getPackageManager()).toString().toLowerCase();
+                if (label.contains(n) || label.contains(name)) {
                   startActivity(getPackageManager().getLaunchIntentForPackage(r.activityInfo.packageName));
+                  addBubble("فتحت " + label, false);
                   return;
                 }
               }
-              out.setText("ملقتش تطبيق اسمه " + name);
+              addBubble("ملقتش تطبيق بالاسم ده.", false);
             }
           }
           EOF
